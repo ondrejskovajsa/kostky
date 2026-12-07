@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="cs">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Kostky – Desítka ve 3D</title>
+  <meta name="description" content="Kostková hra Desítka (10 000) pro 2–6 hráčů v prohlížeči. Hod kostkami ve 3D s fyzikou, hraje se na jednom zařízení.">
+  <meta name="theme-color" content="#0b0b0c">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+  <script type="importmap">
+    {"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/","cannon-es":"https://cdn.jsdelivr.net/npm/cannon-es@0.20.0/dist/cannon-es.js"}}
+  </script>
+</head>
+<body>
+  <canvas id="scene" aria-label="Herní stůl s kostkami"></canvas>
+
+  <header class="hud-top">
+    <a class="brand" href="https://ondrejskovajsa.cz/">← ondrejskovajsa.cz</a>
+    <div class="players" id="players"></div>
+    <button class="icon-btn" id="rulesBtn" type="button" aria-label="Pravidla">?</button>
+  </header>
+
+  <div class="hud-bottom">
+    <div class="turn">
+      <div class="turn-who" id="who"></div>
+      <div class="turn-pts"><span id="turnPts">0</span><small>bodů v tahu</small></div>
+      <div class="turn-sel" id="selInfo">Hoďte kostkami</div>
+    </div>
+    <div class="actions">
+      <button class="btn" id="roll" type="button">Hodit</button>
+      <button class="btn ghost" id="bank" type="button">Zapsat body</button>
+    </div>
+  </div>
+
+  <div class="msg" id="msg" role="status" aria-live="polite"></div>
+
+  <!-- nastavení hry -->
+  <div class="modal" id="setup">
+    <div class="card">
+      <h1>Kostky</h1>
+      <p class="sub">Desítka pro 2–6 hráčů na jednom zařízení. Kdo první nasbírá cílový počet bodů, vyhrává.</p>
+      <div class="names" id="names"></div>
+      <div class="setup-row">
+        <button class="btn ghost small" id="addP" type="button">+ hráč</button>
+        <button class="btn ghost small" id="remP" type="button">− hráč</button>
+        <label class="target">Cíl
+          <select id="target"><option value="2000">2 000</option><option value="5000">5 000</option><option value="10000" selected>10 000</option></select>
+        </label>
+      </div>
+      <button class="btn wide" id="start" type="button">Začít hru</button>
+      <button class="link" id="rulesBtn2" type="button">Jak se hraje?</button>
+    </div>
+  </div>
+
+  <!-- pravidla -->
+  <div class="modal" id="rules" hidden>
+    <div class="card">
+      <h2>Jak se hraje Desítka</h2>
+      <ol class="rules">
+        <li>Hodíte šesti kostkami. Ťukněte na kostky, které boduje, a odložte je stranou.</li>
+        <li>Pak buď <b>zapíšete body</b>, nebo <b>hodíte zbylými</b> kostkami a riskujete dál.</li>
+        <li>Když v hodu nic neboduje, body z celého tahu propadají a hraje další.</li>
+        <li>Když odložíte všech šest kostek, házíte znovu všemi šesti.</li>
+      </ol>
+      <table class="score">
+        <tr><td>jednička</td><td>100</td></tr>
+        <tr><td>pětka</td><td>50</td></tr>
+        <tr><td>tři jedničky</td><td>1 000</td></tr>
+        <tr><td>tři stejné (2–6)</td><td>hodnota × 100</td></tr>
+        <tr><td>čtyři / pět / šest stejných</td><td>× 2 / × 4 / × 8</td></tr>
+        <tr><td>postupka 1–6</td><td>1 500</td></tr>
+        <tr><td>tři páry</td><td>1 000</td></tr>
+      </table>
+      <button class="btn wide" id="rulesClose" type="button">Rozumím</button>
+    </div>
+  </div>
+
+  <!-- konec hry -->
+  <div class="modal" id="win" hidden>
+    <div class="card">
+      <p class="sub">Vítěz</p>
+      <h2 class="win-name" id="winName"></h2>
+      <ol class="final" id="final"></ol>
+      <button class="btn wide" id="again" type="button">Hrát znovu</button>
+    </div>
+  </div>
+
+  <script type="module" src="game.js"></script>
+</body>
+</html>
