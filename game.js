@@ -63,18 +63,30 @@ scene.add(new THREE.HemisphereLight(0xdfe6ff, 0x101014, 0.4));
 // ---------------------------------------------------------------- fyzika
 const world = new CANNON.World({ gravity: new CANNON.Vec3(0, -42, 0), allowSleep: true });
 world.broadphase = new CANNON.SAPBroadphase(world);
+world.solver.iterations = 25;                       // pevnější kontakty, kostka se do stěny „nezaboří“
+world.defaultContactMaterial.contactEquationStiffness = 1e8;
+world.defaultContactMaterial.contactEquationRelaxation = 3;
 const matFloor = new CANNON.Material(), matDie = new CANNON.Material(), matWall = new CANNON.Material();
-world.addContactMaterial(new CANNON.ContactMaterial(matFloor, matDie, { friction: 0.35, restitution: 0.3 }));
-world.addContactMaterial(new CANNON.ContactMaterial(matWall, matDie, { friction: 0.1, restitution: 0.55 }));
-world.addContactMaterial(new CANNON.ContactMaterial(matDie, matDie, { friction: 0.2, restitution: 0.35 }));
+const cm = (a, b, friction, restitution) => world.addContactMaterial(new CANNON.ContactMaterial(a, b, { friction, restitution, contactEquationStiffness: 1e8, contactEquationRelaxation: 3 }));
+cm(matFloor, matDie, 0.35, 0.3);
+cm(matWall, matDie, 0.1, 0.5);
+cm(matDie, matDie, 0.2, 0.35);
 {
   const ground = new CANNON.Body({ mass: 0, material: matFloor, shape: new CANNON.Plane() });
   ground.quaternion.setFromEuler(-Math.PI / 2, 0, 0); world.addBody(ground);
-  const H = 12, t = 0.5;
-  for (const [hx, hz, x, z] of [[TRAY.w / 2 + 1, t / 2, 0, -(TRAY.d + t) / 2], [TRAY.w / 2 + 1, t / 2, 0, (TRAY.d + t) / 2], [t / 2, TRAY.d / 2, -(TRAY.w + t) / 2, 0], [t / 2, TRAY.d / 2, (TRAY.w + t) / 2, 0]]) {
+  // Stěny jsou ve fyzice silné (T) a vnitřní plochou lícují s dřevěným okrajem.
+  // Tenká stěna se při rychlém hodu dala „protunelovat“.
+  const H = 14, T = 6, hw = TRAY.w / 2, hd = TRAY.d / 2;
+  for (const [hx, hz, x, z] of [
+    [hw + T, T / 2, 0, -(hd + T / 2)], [hw + T, T / 2, 0, hd + T / 2],
+    [T / 2, hd + T, -(hw + T / 2), 0], [T / 2, hd + T, hw + T / 2, 0],
+  ]) {
     const b = new CANNON.Body({ mass: 0, material: matWall, shape: new CANNON.Box(new CANNON.Vec3(hx, H / 2, hz)) });
     b.position.set(x, H / 2, z); world.addBody(b);
   }
+  // neviditelný strop: kostka nemůže přeletět přes okraj ven
+  const lid = new CANNON.Body({ mass: 0, material: matWall, shape: new CANNON.Box(new CANNON.Vec3(hw + T, T / 2, hd + T)) });
+  lid.position.set(0, 7 + T / 2, 0); world.addBody(lid);
 }
 
 // ---------------------------------------------------------------- kostky
@@ -122,6 +134,77 @@ function lineUp() {
     d.mesh.quaternion.setFromEuler(new THREE.Euler(0, (i - 2.5) * 0.12, 0));
   });
 }
+// ---------------------------------------------------------------- ruka
+// Stylizovaná ruka hřbetem nahoru, prsty míří od hráče (-z). Kostky drží pod dlaní.
+const hand = (() => {
+  const skin = new THREE.MeshStandardMaterial({ color: 0xe9b48f, roughness: 0.62, metalness: 0 });
+  const nail = new THREE.MeshStandardMaterial({ color: 0xf6d3c0, roughness: 0.35 });
+  const root = new THREE.Group();
+  const PW = 4.3, PL = 3.5, PT = 0.95;           // dlaň: šířka, délka, tloušťka
+  const palm = new THREE.Mesh(new RoundedBoxGeometry(PW, PT, PL, 4, 0.42), skin);
+  palm.castShadow = true; root.add(palm);
+  // zápěstí a kus předloktí směrem k hráči
+  const arm = new THREE.Mesh(new THREE.CapsuleGeometry(1.2, 3.4, 6, 16), skin);
+  arm.rotation.x = Math.PI / 2; arm.scale.set(1.25, 1, 0.75);
+  arm.position.set(0, 0.15, PL / 2 + 1.9); arm.castShadow = true; root.add(arm);
+
+  // článek prstu: kapsle mířící po -z od svého počátku
+  function segment(r, len) {
+    const g = new THREE.CapsuleGeometry(r, len, 4, 12);
+    g.rotateX(Math.PI / 2); g.translate(0, 0, -len / 2);
+    const m = new THREE.Mesh(g, skin); m.castShadow = true; return m;
+  }
+  const fingers = [];
+  const spec = [[-1.5, 0.42, 1.2, 0.95], [-0.5, 0.45, 1.4, 1.05], [0.5, 0.44, 1.35, 1.0], [1.5, 0.39, 1.05, 0.85]];
+  for (const [x, r, l1, l2] of spec) {
+    const base = new THREE.Group(); base.position.set(x, 0, -PL / 2 + 0.25);
+    const s1 = segment(r, l1); base.add(s1);
+    const mid = new THREE.Group(); mid.position.z = -l1 - r * 0.2; base.add(mid);
+    const s2 = segment(r * 0.94, l2); mid.add(s2);
+    const tip = new THREE.Mesh(new THREE.SphereGeometry(r * 0.55, 12, 8), nail);
+    tip.scale.set(1, 0.35, 1.2); tip.position.set(0, r * 0.75, -l2 * 0.75); mid.add(tip);
+    root.add(base); fingers.push({ base, mid });
+  }
+  // palec na levé straně (pravá ruka hřbetem nahoru)
+  const thumb = new THREE.Group(); thumb.position.set(-PW / 2 + 0.2, -0.15, PL / 2 - 0.9);
+  const t1 = segment(0.48, 1.15); thumb.add(t1);
+  const tMid = new THREE.Group(); tMid.position.z = -1.2; thumb.add(tMid);
+  tMid.add(segment(0.43, 0.9));
+  thumb.rotation.y = 0.9;
+  root.add(thumb);
+
+  root.visible = false;
+  scene.add(root);
+  return {
+    root,
+    // 0 = natažená dlaň, 1 = sevřená pěst kolem kostek
+    curl(c) {
+      fingers.forEach((f, i) => { f.base.rotation.x = -c * (1.0 + i * 0.04); f.mid.rotation.x = -c * 1.25; });
+      thumb.rotation.z = c * 0.9; tMid.rotation.y = -c * 0.6;
+    },
+    // místa kostek v dlani (lokální souřadnice): 3 × 2 pod dlaní. Rozestup 1,45
+    // je větší než úhlopříčka kostky, takže se natočené kostky nikdy nepřekrývají.
+    slot(k, n) {
+      const cols = Math.min(3, n), rows = Math.ceil(n / 3), c = k % 3, r = Math.floor(k / 3);
+      return new THREE.Vector3((c - (cols - 1) / 2) * 1.45, -PT / 2 - 0.78, (r - (rows - 1) / 2) * 1.45 - 0.2);
+    },
+  };
+})();
+
+// ---------------------------------------------------------------- zvuk (chrastění kostek)
+let actx;
+function rattle(vol = 0.5) {
+  try {
+    actx ??= new (window.AudioContext || window.webkitAudioContext)();
+    const len = Math.floor(actx.sampleRate * 0.035), buf = actx.createBuffer(1, len, actx.sampleRate), d = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / len) ** 3;
+    const src = actx.createBufferSource(); src.buffer = buf; src.playbackRate.value = 0.8 + Math.random() * 0.6;
+    const bp = actx.createBiquadFilter(); bp.type = "bandpass"; bp.frequency.value = 1800 + Math.random() * 1600; bp.Q.value = 2.5;
+    const g = actx.createGain(); g.gain.value = Math.min(1, vol) * 0.5;
+    src.connect(bp).connect(g).connect(actx.destination); src.start();
+  } catch { /* zvuk není nutný */ }
+}
+
 function keptSlot(k) { return new THREE.Vector3(-TRAY.w / 2 + 0.9 + k * 1.12, 0.48, -TRAY.d / 2 - 1.55); }
 
 // ---------------------------------------------------------------- bodování
@@ -155,18 +238,81 @@ const table = () => dice.filter((d) => !d.kept);
 const selected = () => dice.filter((d) => d.sel && !d.kept);
 function selScore() { const s = selected(); return s.length ? scoreOf(s.map((d) => d.value)) : 0; }
 
+// Hod: ruka přijede, sebere kostky, zatřese s nimi a hodí je. Kostky jsou ve
+// fyzice až od okamžiku puštění, s rychlostí podle švihu ruky.
+const H_OFF = new THREE.Vector3(2, 9, 14);           // ruka mimo záběr (u hráče)
+const H_SHAKE = new THREE.Vector3(0.6, 4.0, TRAY.d / 2 - 1.6);
+const ROLL = -0.6;                                   // ruka natočená palcem nahoru, ať jsou vidět kostky
+const H_REL = new THREE.Vector3(0.4, 3.4, TRAY.d / 2 - 2.5);
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const ease = (x) => (x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x));
+const rnd = (a = 1) => (Math.random() - 0.5) * 2 * a;
 function roll() {
   const ds = table();
-  ds.forEach((d, k) => {
-    setSel(d, false);
-    const b = d.body;
-    b.position.set(-2.5 + k * 1.0 + (Math.random() - 0.5) * 0.6, 2.2 + Math.random() * 1.6, TRAY.d / 2 - 0.9 - Math.random() * 0.4);
-    b.quaternion.setFromEuler(Math.random() * 6.3, Math.random() * 6.3, Math.random() * 6.3);
-    b.velocity.set((Math.random() - 0.5) * 6, 1 + Math.random() * 3, -7 - Math.random() * 5);
-    b.angularVelocity.set((Math.random() - 0.5) * 34, (Math.random() - 0.5) * 34, (Math.random() - 0.5) * 34);
-    b.wakeUp();
-    addBody(d);
+  ds.forEach((d) => { setSel(d, false); removeBody(d); d.anim = null; });
+  const c = new THREE.Vector3(); ds.forEach((d) => c.add(d.mesh.position)); c.divideScalar(ds.length);
+  G.throw = {
+    t: 0, ds, released: false, clicks: 0,
+    from: ds.map((d) => d.mesh.position.clone()),
+    grab: new THREE.Vector3(clamp(c.x, -3, 3), 2.7, clamp(c.z, -1.5, TRAY.d / 2 - 1.6)),
+    spin: ds.map(() => new THREE.Vector3(rnd(9), rnd(9), rnd(9))),
+  };
+  hand.root.visible = true; hand.curl(0);
+  G.phase = "throw";
+  updateUI();
+}
+const _q = new THREE.Quaternion(), _e = new THREE.Euler();
+function updateThrow(dt) {
+  const T = G.throw; T.t += dt; const t = T.t;
+  const pos = new THREE.Vector3();
+  let rx = 0, rz = 0, curl = 0;
+  if (t < 0.45) { pos.lerpVectors(H_OFF, T.grab, ease(t / 0.45)); }                        // příjezd
+  else if (t < 0.75) { pos.copy(T.grab); curl = ease((t - 0.45) / 0.3); }                    // sevření
+  else if (t < 1.05) { pos.lerpVectors(T.grab, H_SHAKE, ease((t - 0.75) / 0.3)); curl = 1; }  // zvednutí
+  else if (t < 1.9) {                                                                        // třesení
+    const w = (t - 1.05) * 26;
+    pos.copy(H_SHAKE); pos.x += Math.sin(w) * 0.4; pos.y += Math.abs(Math.sin(w)) * 0.3; pos.z += Math.cos(w) * 0.12;
+    rz = Math.sin(w) * 0.14; curl = 1;
+    if (Math.floor(w / Math.PI) > T.clicks) { T.clicks++; rattle(0.7); setTimeout(() => rattle(0.4), 25); }
+  } else if (t < 2.08) {                                                                     // švih a puštění
+    const k = ease((t - 1.9) / 0.18);
+    pos.lerpVectors(H_SHAKE, H_REL, k); pos.y += Math.sin(k * Math.PI) * 0.4;
+    rx = -0.25 + k * 0.7; curl = t < 2.0 ? 1 : 1 - (t - 2.0) / 0.08;
+  } else if (t < 2.7) {                                                                      // odjezd
+    const k = ease((t - 2.08) / 0.62);
+    pos.lerpVectors(H_REL, H_OFF, k); rx = 0.45 * (1 - k);
+  } else { hand.root.visible = false; G.throw = null; return; }
+  hand.root.position.copy(pos); hand.root.rotation.set(rx, 0, rz + ROLL); hand.curl(clamp(curl, 0, 1));
+  hand.root.updateMatrixWorld(true);
+  if (T.released) return;
+  const n = T.ds.length;
+  T.ds.forEach((d, k) => {
+    if (t < 0.45) return;
+    const target = hand.root.localToWorld(hand.slot(k, n));
+    if (t < 0.75) {
+      const e = ease((t - 0.45) / 0.3);
+      d.mesh.position.lerpVectors(T.from[k], target, e); d.mesh.position.y += Math.sin(e * Math.PI) * 0.6;
+    } else {
+      d.mesh.position.copy(target);
+      if (t > 1.05) { // v dlani se kostky přelévají
+        const s = T.spin[k];
+        _q.setFromEuler(_e.set(s.x * dt, s.y * dt, s.z * dt)); d.mesh.quaternion.premultiply(_q);
+        d.mesh.position.x += rnd(0.04); d.mesh.position.y += rnd(0.04);
+      }
+    }
   });
+  if (t >= 2.0) release();
+}
+function release() {
+  const T = G.throw; T.released = true;
+  T.ds.forEach((d) => {
+    const b = d.body;
+    b.position.copy(d.mesh.position); b.quaternion.copy(d.mesh.quaternion);
+    b.velocity.set(rnd(2.5) + d.mesh.position.x * 0.8, 1.5 + Math.random() * 2, -9 - Math.random() * 4);
+    b.angularVelocity.set(rnd(26), rnd(26), rnd(26));
+    b.wakeUp(); addBody(d);
+  });
+  rattle(0.8);
   G.phase = "rolling"; G.settleT = 0; G.rollT = 0;
   updateUI();
 }
@@ -264,7 +410,8 @@ function updateUI() {
     const left = table().length - sel;
     rollB.textContent = left === 0 && sel ? "Hodit všemi 6" : `Hodit zbylými${sel ? ` (${left})` : ""}`;
     info.innerHTML = !sel ? "Ťukněte na bodující kostky" : s < 0 ? "Některá vybraná kostka neboduje" : `Výběr: <b>+${s.toLocaleString("cs")}</b>`;
-  } else if (G.phase === "rolling") info.textContent = "Kostky se kutálí…";
+  } else if (G.phase === "throw") info.textContent = "Třesu kostkami…";
+  else if (G.phase === "rolling") info.textContent = "Kostky se kutálí…";
   else if (G.phase === "bust") info.textContent = "Tah končí";
 }
 let msgT;
@@ -334,17 +481,38 @@ addEventListener("resize", resize);
 resize();
 lineUp();
 
+// ladění: ?debug zpřístupní stav hry v konzoli
+if (new URLSearchParams(location.search).has("debug")) window.K = { dice, G, roll, world, hand };
+
 const clock = new THREE.Clock();
 renderer.setAnimationLoop(() => {
   const dt = Math.min(clock.getDelta(), 1 / 20);
+  if (G.throw) updateThrow(dt);
   if (G.phase === "rolling") {
-    world.step(1 / 120, dt, 6);
+    world.step(1 / 240, dt, 16);
     G.rollT += dt;
     const ds = table();
     const calm = ds.every((d) => d.body.sleepState === CANNON.Body.SLEEPING || (d.body.velocity.length() < 0.08 && d.body.angularVelocity.length() < 0.15));
     G.settleT = calm ? G.settleT + dt : 0;
     // kostka, která vyletěla ze stolu, se vrátí
-    ds.forEach((d) => { const p = d.body.position; if (p.y < -2 || Math.abs(p.x) > TRAY.w / 2 + 1 || Math.abs(p.z) > TRAY.d / 2 + 1) { p.set(0, 3, 0); d.body.velocity.set(0, 0, 0); } });
+    ds.forEach((d) => {
+      const b = d.body, v = b.velocity, w = b.angularVelocity;
+      // strop rychlosti: příliš rychlá kostka by mohla projít stěnou
+      if (v.length() > 22) v.scale(22 / v.length(), v);
+      if (w.length() > 40) w.scale(40 / w.length(), w);
+      const p = b.position;
+      // kostka vmáčknutá do stěny: vrátíme ji k vnitřní ploše a odrazíme (střed nesmí za 0.5 od stěny)
+      const mx = TRAY.w / 2 - 0.5, mz = TRAY.d / 2 - 0.5;
+      if (p.x < -mx) { p.x = -mx; if (v.x < 0) v.x *= -0.4; }
+      if (p.x > mx) { p.x = mx; if (v.x > 0) v.x *= -0.4; }
+      if (p.z < -mz) { p.z = -mz; if (v.z < 0) v.z *= -0.4; }
+      if (p.z > mz) { p.z = mz; if (v.z > 0) v.z *= -0.4; }
+      if (p.y > 6.5) { p.y = 6.5; if (v.y > 0) v.y *= -0.4; }
+      // úplná pojistka (nemělo by nastat)
+      if (p.y < -1) {
+        G.rescued = (G.rescued || 0) + 1; p.set(rnd(3), 2.5, rnd(1.5)); v.set(0, 0, 0); w.set(rnd(5), rnd(5), rnd(5));
+      }
+    });
     if (G.settleT > 0.25 || G.rollT > 8) settled();
   }
   for (const d of dice) {
