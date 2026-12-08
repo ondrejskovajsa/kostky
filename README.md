@@ -6,3 +6,5 @@ Běží na **https://kostky.ondrejskovajsa.cz**.
 
 - Three.js (vykreslení), cannon-es (fyzika hodu), bez sestavování
 - ovládání: ťuknutím vyberete bodující kostky; klávesnice: 1–6 výběr, mezerník hod, Z zapsat body
+
+Model ruky: generic-hand z [WebXR Input Profiles](https://github.com/immersive-web/webxr-input-profiles) (MIT), viz `models/LICENSE-ruka.txt`.

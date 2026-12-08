@@ -2,6 +2,7 @@
 import * as THREE from "three";
 import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import * as CANNON from "cannon-es";
 
 const $ = (s) => document.querySelector(s);
@@ -86,7 +87,7 @@ cm(matDie, matDie, 0.2, 0.35);
   }
   // neviditelný strop: kostka nemůže přeletět přes okraj ven
   const lid = new CANNON.Body({ mass: 0, material: matWall, shape: new CANNON.Box(new CANNON.Vec3(hw + T, T / 2, hd + T)) });
-  lid.position.set(0, 7 + T / 2, 0); world.addBody(lid);
+  lid.position.set(0, 4.2 + T / 2, 0); world.addBody(lid);
 }
 
 // ---------------------------------------------------------------- kostky
@@ -135,58 +136,90 @@ function lineUp() {
   });
 }
 // ---------------------------------------------------------------- ruka
-// Stylizovaná ruka hřbetem nahoru, prsty míří od hráče (-z). Kostky drží pod dlaní.
+// Model ruky s kostrou (generic-hand z WebXR Input Profiles, licence MIT,
+// models/LICENSE-ruka.txt). Klouby v modelu nejsou zanořené, ohyb prstů proto
+// počítáme sami: každý článek se otočí kolem příčné osy prstu a posune se.
+// Rámec root: hřbet nahoru (+y), prsty od hráče (-z), palec vlevo, kostky pod dlaní.
 const hand = (() => {
-  const skin = new THREE.MeshStandardMaterial({ color: 0xe9b48f, roughness: 0.62, metalness: 0 });
-  const nail = new THREE.MeshStandardMaterial({ color: 0xf6d3c0, roughness: 0.35 });
   const root = new THREE.Group();
-  const PW = 4.3, PL = 3.5, PT = 0.95;           // dlaň: šířka, délka, tloušťka
-  const palm = new THREE.Mesh(new RoundedBoxGeometry(PW, PT, PL, 4, 0.42), skin);
-  palm.castShadow = true; root.add(palm);
-  // zápěstí a kus předloktí směrem k hráči
-  const arm = new THREE.Mesh(new THREE.CapsuleGeometry(1.2, 3.4, 6, 16), skin);
-  arm.rotation.x = Math.PI / 2; arm.scale.set(1.25, 1, 0.75);
-  arm.position.set(0, 0.15, PL / 2 + 1.9); arm.castShadow = true; root.add(arm);
-
-  // článek prstu: kapsle mířící po -z od svého počátku
-  function segment(r, len) {
-    const g = new THREE.CapsuleGeometry(r, len, 4, 12);
-    g.rotateX(Math.PI / 2); g.translate(0, 0, -len / 2);
-    const m = new THREE.Mesh(g, skin); m.castShadow = true; return m;
-  }
-  const fingers = [];
-  const spec = [[-1.5, 0.42, 1.2, 0.95], [-0.5, 0.45, 1.4, 1.05], [0.5, 0.44, 1.35, 1.0], [1.5, 0.39, 1.05, 0.85]];
-  for (const [x, r, l1, l2] of spec) {
-    const base = new THREE.Group(); base.position.set(x, 0, -PL / 2 + 0.25);
-    const s1 = segment(r, l1); base.add(s1);
-    const mid = new THREE.Group(); mid.position.z = -l1 - r * 0.2; base.add(mid);
-    const s2 = segment(r * 0.94, l2); mid.add(s2);
-    const tip = new THREE.Mesh(new THREE.SphereGeometry(r * 0.55, 12, 8), nail);
-    tip.scale.set(1, 0.35, 1.2); tip.position.set(0, r * 0.75, -l2 * 0.75); mid.add(tip);
-    root.add(base); fingers.push({ base, mid });
-  }
-  // palec na levé straně (pravá ruka hřbetem nahoru)
-  const thumb = new THREE.Group(); thumb.position.set(-PW / 2 + 0.2, -0.15, PL / 2 - 0.9);
-  const t1 = segment(0.48, 1.15); thumb.add(t1);
-  const tMid = new THREE.Group(); tMid.position.z = -1.2; thumb.add(tMid);
-  tMid.add(segment(0.43, 0.9));
-  thumb.rotation.y = 0.9;
-  root.add(thumb);
-
   root.visible = false;
   scene.add(root);
+  const SCALE = 36;
+  // v modelu míří prsty po -y, dlaň po -x, palec po -z
+  const PALM_N = new THREE.Vector3(-1, 0, 0);
+  const holder = new THREE.Group();
+  holder.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(
+    new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1), new THREE.Vector3(1, 0, 0)));
+  holder.scale.setScalar(SCALE);
+  root.add(holder);
+
+  const skinMat = new THREE.MeshStandardMaterial({ color: 0xe2a986, roughness: 0.58, metalness: 0 });
+  const ARM = new THREE.Vector3(0, 0, -0.35);   // posun začátku předloktí vůči kloubu zápěstí
+  const chains = [];        // { joints, restP, restQ, axis, bends }
+  let ready = false, last = -1;
+  // ohyb kloubů při sevření (rad): [kořen, článek 1, 2, 3]
+  const FINGER = [0, 0.85, 1.15, 0.6], THUMB = [0.4, 0.3, 0.45, 0];
+  new GLTFLoader().load("models/ruka.glb?v=1", (gltf) => {
+    const model = gltf.scene;
+    const byName = {};
+    model.traverse((o) => {
+      byName[o.name] = o;
+      if (o.isMesh) {
+        o.material = skinMat;
+        o.castShadow = true; o.frustumCulled = false;
+      }
+    });
+    // střed dlaně do počátku, kostky pak leží pod ní
+    const w = byName["wrist"].position, m = byName["middle-finger-phalanx-proximal"].position;
+    model.position.set(-(w.x + m.x) / 2 + 0.012, -(w.y + m.y) / 2, -(w.z + m.z) / 2);
+    const names = ["metacarpal", "phalanx-proximal", "phalanx-intermediate", "phalanx-distal", "tip"];
+    for (const f of ["index-finger", "middle-finger", "ring-finger", "pinky-finger", "thumb"]) {
+      const list = f === "thumb" ? ["metacarpal", "phalanx-proximal", "phalanx-distal", "tip"] : names;
+      const joints = list.map((n) => byName[`${f}-${n}`]);
+      const restP = joints.map((j) => j.position.clone()), restQ = joints.map((j) => j.quaternion.clone());
+      const dir = restP[restP.length - 1].clone().sub(restP[1]).normalize();
+      const axis = new THREE.Vector3().crossVectors(dir, PALM_N).normalize();
+      const bends = f === "thumb" ? THUMB : FINGER;
+      chains.push({ joints, restP, restQ, axis, bends, thumb: f === "thumb" });
+    }
+    holder.add(model);
+    // model končí zápěstím: doplníme předloktí směrem k hráči
+    root.updateMatrixWorld(true);
+    const wp = root.worldToLocal(byName["wrist"].getWorldPosition(new THREE.Vector3()));
+    const L = 7, g = new THREE.CylinderGeometry(0.95, 1.15, L, 28, 1, true);
+    g.rotateX(Math.PI / 2); g.translate(0, 0, L / 2);
+    const arm = new THREE.Mesh(g, skinMat);
+    arm.scale.set(1.25, 0.72, 1); arm.position.set(wp.x + ARM.x, wp.y + ARM.y, wp.z + ARM.z); arm.rotation.x = -0.08;
+    arm.castShadow = true; root.add(arm);
+    ready = true; last = -1;
+  });
+
+  const _q = new THREE.Quaternion(), _r = new THREE.Quaternion(), _v = new THREE.Vector3();
+  function curl(c) {
+    if (!ready || Math.abs(c - last) < 1e-4) return;
+    last = c;
+    for (const ch of chains) {
+      const { joints, restP, restQ, axis, bends } = ch;
+      _r.identity();
+      for (let k = 0; k < joints.length; k++) {
+        if (k > 0) {
+          _v.subVectors(restP[k], restP[k - 1]).applyQuaternion(_r);
+          joints[k].position.copy(joints[k - 1].position).add(_v);
+        } else joints[0].position.copy(restP[0]);
+        const a = (bends[k] || 0) * c;
+        if (a) _r.multiply(_q.setFromAxisAngle(axis, a));
+        joints[k].quaternion.copy(_r).multiply(restQ[k]);
+      }
+    }
+  }
   return {
     root,
-    // 0 = natažená dlaň, 1 = sevřená pěst kolem kostek
-    curl(c) {
-      fingers.forEach((f, i) => { f.base.rotation.x = -c * (1.0 + i * 0.04); f.mid.rotation.x = -c * 1.25; });
-      thumb.rotation.z = c * 0.9; tMid.rotation.y = -c * 0.6;
-    },
-    // místa kostek v dlani (lokální souřadnice): 3 × 2 pod dlaní. Rozestup 1,45
-    // je větší než úhlopříčka kostky, takže se natočené kostky nikdy nepřekrývají.
+    curl,
+    // místa kostek pod dlaní (lokálně): 2 sloupce × 3 řady. Rozestup 1,45 je větší
+    // než úhlopříčka kostky, takže se natočené kostky nepřekrývají.
     slot(k, n) {
-      const cols = Math.min(3, n), rows = Math.ceil(n / 3), c = k % 3, r = Math.floor(k / 3);
-      return new THREE.Vector3((c - (cols - 1) / 2) * 1.45, -PT / 2 - 0.78, (r - (rows - 1) / 2) * 1.45 - 0.2);
+      const cols = Math.min(2, n), rows = Math.ceil(n / 2), c = k % 2, r = Math.floor(k / 2);
+      return new THREE.Vector3((c - (cols - 1) / 2) * 1.45, -1.25, (r - (rows - 1) / 2) * 1.45 - 0.6);
     },
   };
 })();
@@ -242,8 +275,8 @@ function selScore() { const s = selected(); return s.length ? scoreOf(s.map((d) 
 // fyzice až od okamžiku puštění, s rychlostí podle švihu ruky.
 const H_OFF = new THREE.Vector3(2, 9, 14);           // ruka mimo záběr (u hráče)
 const H_SHAKE = new THREE.Vector3(0.6, 4.0, TRAY.d / 2 - 1.6);
-const ROLL = -0.6;                                   // ruka natočená palcem nahoru, ať jsou vidět kostky
-const H_REL = new THREE.Vector3(0.4, 3.4, TRAY.d / 2 - 2.5);
+const ROLL = -0.35;                                  // ruka natočená palcem nahoru, ať jsou vidět kostky
+const H_REL = new THREE.Vector3(0.4, 3.1, TRAY.d / 2 - 2.5);
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const ease = (x) => (x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x));
 const rnd = (a = 1) => (Math.random() - 0.5) * 2 * a;
@@ -254,7 +287,8 @@ function roll() {
   G.throw = {
     t: 0, ds, released: false, clicks: 0,
     from: ds.map((d) => d.mesh.position.clone()),
-    grab: new THREE.Vector3(clamp(c.x, -3, 3), 2.7, clamp(c.z, -1.5, TRAY.d / 2 - 1.6)),
+    out: ds.map((d) => Math.abs(d.mesh.position.z) > TRAY.d / 2 - 0.4 || Math.abs(d.mesh.position.x) > TRAY.w / 2 - 0.4),
+    grab: new THREE.Vector3(clamp(c.x, -3, 3), 1.9, clamp(c.z, -1.2, TRAY.d / 2 - 2.2)),
     spin: ds.map(() => new THREE.Vector3(rnd(9), rnd(9), rnd(9))),
   };
   hand.root.visible = true; hand.curl(0);
@@ -264,22 +298,23 @@ function roll() {
 const _q = new THREE.Quaternion(), _e = new THREE.Euler();
 function updateThrow(dt) {
   const T = G.throw; T.t += dt; const t = T.t;
-  const pos = new THREE.Vector3();
+  const pos = new THREE.Vector3(), above = T.grab.clone().add(new THREE.Vector3(0, 1.4, 0.4));
   let rx = 0, rz = 0, curl = 0;
-  if (t < 0.45) { pos.lerpVectors(H_OFF, T.grab, ease(t / 0.45)); }                        // příjezd
-  else if (t < 0.75) { pos.copy(T.grab); curl = ease((t - 0.45) / 0.3); }                    // sevření
-  else if (t < 1.05) { pos.lerpVectors(T.grab, H_SHAKE, ease((t - 0.75) / 0.3)); curl = 1; }  // zvednutí
-  else if (t < 1.9) {                                                                        // třesení
-    const w = (t - 1.05) * 26;
+  if (t < 0.45) { pos.lerpVectors(H_OFF, above, ease(t / 0.45)); curl = 0.1; }                   // příjezd
+  else if (t < 0.85) { const k = ease((t - 0.45) / 0.4); pos.lerpVectors(above, T.grab, k); curl = 0.1 + 0.3 * k; } // shrnutí kostek
+  else if (t < 1.1) { pos.copy(T.grab); curl = 0.4 + 0.6 * ease((t - 0.85) / 0.25); }         // sevření
+  else if (t < 1.4) { pos.lerpVectors(T.grab, H_SHAKE, ease((t - 1.1) / 0.3)); curl = 1; }     // zvednutí
+  else if (t < 2.2) {                                                                          // třesení
+    const w = (t - 1.4) * 26;
     pos.copy(H_SHAKE); pos.x += Math.sin(w) * 0.4; pos.y += Math.abs(Math.sin(w)) * 0.3; pos.z += Math.cos(w) * 0.12;
     rz = Math.sin(w) * 0.14; curl = 1;
     if (Math.floor(w / Math.PI) > T.clicks) { T.clicks++; rattle(0.7); setTimeout(() => rattle(0.4), 25); }
-  } else if (t < 2.08) {                                                                     // švih a puštění
-    const k = ease((t - 1.9) / 0.18);
+  } else if (t < 2.38) {                                                                       // švih a puštění
+    const k = ease((t - 2.2) / 0.18);
     pos.lerpVectors(H_SHAKE, H_REL, k); pos.y += Math.sin(k * Math.PI) * 0.4;
-    rx = -0.25 + k * 0.7; curl = t < 2.0 ? 1 : 1 - (t - 2.0) / 0.08;
-  } else if (t < 2.7) {                                                                      // odjezd
-    const k = ease((t - 2.08) / 0.62);
+    rx = -0.25 + k * 0.7; curl = t < 2.3 ? 1 : 1 - (t - 2.3) / 0.08;
+  } else if (t < 3.0) {                                                                        // odjezd
+    const k = ease((t - 2.38) / 0.62);
     pos.lerpVectors(H_REL, H_OFF, k); rx = 0.45 * (1 - k);
   } else { hand.root.visible = false; G.throw = null; return; }
   hand.root.position.copy(pos); hand.root.rotation.set(rx, 0, rz + ROLL); hand.curl(clamp(curl, 0, 1));
@@ -289,26 +324,32 @@ function updateThrow(dt) {
   T.ds.forEach((d, k) => {
     if (t < 0.45) return;
     const target = hand.root.localToWorld(hand.slot(k, n));
-    if (t < 0.75) {
-      const e = ease((t - 0.45) / 0.3);
-      d.mesh.position.lerpVectors(T.from[k], target, e); d.mesh.position.y += Math.sin(e * Math.PI) * 0.6;
+    if (t < 0.85) {
+      // kostky se po stole přisunou pod dlaň (z odkládací lišty přeskočí okraj obloukem)
+      const e = ease((t - 0.45) / 0.4), from = T.from[k];
+      d.mesh.position.set(from.x + (target.x - from.x) * e, 0.5, from.z + (target.z - from.z) * e);
+      if (T.out[k]) d.mesh.position.y += Math.sin(e * Math.PI) * 1.6;
+    } else if (t < 1.1) {
+      // prsty se sevřou a kostky zvednou ze stolu do dlaně
+      const e = ease((t - 0.85) / 0.25);
+      d.mesh.position.copy(target); d.mesh.position.y = 0.5 + (Math.max(0.5, target.y) - 0.5) * e;
     } else {
       d.mesh.position.copy(target);
-      if (t > 1.05) { // v dlani se kostky přelévají
+      if (t > 1.4) { // v dlani se kostky přelévají
         const s = T.spin[k];
         _q.setFromEuler(_e.set(s.x * dt, s.y * dt, s.z * dt)); d.mesh.quaternion.premultiply(_q);
         d.mesh.position.x += rnd(0.04); d.mesh.position.y += rnd(0.04);
       }
     }
   });
-  if (t >= 2.0) release();
+  if (t >= 2.3) release();
 }
 function release() {
   const T = G.throw; T.released = true;
   T.ds.forEach((d) => {
     const b = d.body;
     b.position.copy(d.mesh.position); b.quaternion.copy(d.mesh.quaternion);
-    b.velocity.set(rnd(2.5) + d.mesh.position.x * 0.8, 1.5 + Math.random() * 2, -9 - Math.random() * 4);
+    b.velocity.set(rnd(2.5) + d.mesh.position.x * 0.8, 0.5 + Math.random() * 1.5, -9 - Math.random() * 4);
     b.angularVelocity.set(rnd(26), rnd(26), rnd(26));
     b.wakeUp(); addBody(d);
   });
@@ -507,7 +548,7 @@ renderer.setAnimationLoop(() => {
       if (p.x > mx) { p.x = mx; if (v.x > 0) v.x *= -0.4; }
       if (p.z < -mz) { p.z = -mz; if (v.z < 0) v.z *= -0.4; }
       if (p.z > mz) { p.z = mz; if (v.z > 0) v.z *= -0.4; }
-      if (p.y > 6.5) { p.y = 6.5; if (v.y > 0) v.y *= -0.4; }
+      if (p.y > 3.7) { p.y = 3.7; if (v.y > 0) v.y *= -0.4; }
       // úplná pojistka (nemělo by nastat)
       if (p.y < -1) {
         G.rescued = (G.rescued || 0) + 1; p.set(rnd(3), 2.5, rnd(1.5)); v.set(0, 0, 0); w.set(rnd(5), rnd(5), rnd(5));
