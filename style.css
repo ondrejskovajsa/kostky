@@ -11,7 +11,7 @@
 html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--text); font: 400 15px/1.5 var(--sans); -webkit-font-smoothing: antialiased; -webkit-tap-highlight-color: transparent; }
 #scene { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: manipulation; }
 
-.hud-top { position: fixed; top: 0; left: 0; right: 0; display: flex; align-items: center; gap: 12px; padding: max(12px, env(safe-area-inset-top)) 14px 12px; pointer-events: none; }
+.hud-top { position: fixed; top: 0; left: 0; right: 0; display: flex; align-items: center; gap: 12px; padding: max(12px, env(safe-area-inset-top)) 14px 12px; pointer-events: none; z-index: 6; }
 .hud-top > * { pointer-events: auto; }
 .brand { font: 500 12px var(--mono); color: var(--muted); text-decoration: none; white-space: nowrap; }
 .brand:hover { color: var(--text); }
@@ -64,7 +64,9 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 .final { padding-left: 22px; font: 500 15px var(--mono); }
 
 @media (max-width: 640px) {
-  .brand { display: none; }
+  /* na mobilu jen šipka zpět jako malé tlačítko (celý text se nevejde vedle hráčů) */
+  .brand { flex: none; display: grid; place-items: center; width: 34px; height: 34px; border-radius: 10px; border: 1px solid var(--line); background: rgba(20, 20, 24, .72); color: var(--text); font-size: 0; }
+  .brand::before { content: "←"; font: 600 16px var(--sans); }
   .hud-bottom { gap: 10px; }
   .turn { gap: 12px; width: 100%; }
   .actions { width: 100%; }
