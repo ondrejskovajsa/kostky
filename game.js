@@ -279,6 +279,7 @@ const ROLL = -0.35;                                  // ruka natočená palcem n
 const H_REL = new THREE.Vector3(0.4, 3.1, TRAY.d / 2 - 2.5);
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const ease = (x) => (x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x));
+const LIMIT = 6;                                     // nejdéle takhle dlouho (s) se kostky kutálejí
 const rnd = (a = 1) => (Math.random() - 0.5) * 2 * a;
 function roll() {
   const ds = table();
@@ -351,23 +352,47 @@ function release() {
     b.position.copy(d.mesh.position); b.quaternion.copy(d.mesh.quaternion);
     b.velocity.set(rnd(2.5) + d.mesh.position.x * 0.8, 0.5 + Math.random() * 1.5, -9 - Math.random() * 4);
     b.angularVelocity.set(rnd(26), rnd(26), rnd(26));
-    b.wakeUp(); addBody(d);
+    b.aabbNeedsUpdate = true; b.wakeUp(); addBody(d);
   });
   rattle(0.8);
-  G.phase = "rolling"; G.settleT = 0; G.rollT = 0;
+  G.phase = "rolling"; G.settleT = 0; G.rollT = 0; G.pokusy = 0;
   updateUI();
 }
-function settled() {
-  const ds = table();
+// kostka, která se opřela o hranu nebo leží na jiné
+const spatne = (d) => d.body.position.y > 0.55 || topValue(d).flat < 0.985;
+// místo na stole, kde je kolem nejvíc volna
+function volneMisto(d) {
+  const jine = table().filter((o) => o !== d);
+  let best = null, bestD = -1;
+  for (let x = -TRAY.w / 2 + 1; x <= TRAY.w / 2 - 1; x += 0.5) for (let z = -TRAY.d / 2 + 1; z <= TRAY.d / 2 - 1; z += 0.5) {
+    const k = Math.min(...jine.map((o) => Math.hypot(o.mesh.position.x - x, o.mesh.position.z - z)), 2.4);
+    const cena = k - 0.08 * Math.hypot(d.mesh.position.x - x, d.mesh.position.z - z);   // nejbližší z dost volných
+    if (cena > bestD) { bestD = cena; best = new THREE.Vector3(x, 0.5, z); }
+  }
+  return best;
+}
+// Špatně ležící kostku nejdřív strčíme do volna; když to dvakrát nepomůže,
+// přeskočí sama na volné místo. Kutálení tak vždycky skončí.
+function srovnat(ds) {
+  G.pokusy++; G.settleT = 0; G.rollT = Math.max(0, LIMIT - 2.2);
+  table().forEach((d) => d.body.wakeUp());
   for (const d of ds) {
-    const t = topValue(d);
-    if (t.flat < 0.9 || d.body.position.y > 0.75) { // kostka se opřela o hranu nebo leží na jiné: drcneme do ní
-      d.body.wakeUp();
-      d.body.velocity.set((Math.random() - 0.5) * 3, 4, (Math.random() - 0.5) * 3);
-      d.body.angularVelocity.set((Math.random() - 0.5) * 10, 0, (Math.random() - 0.5) * 10);
-      G.settleT = 0; return;
+    const cil = volneMisto(d);
+    if (G.pokusy <= 2) {
+      const v = cil.sub(d.mesh.position).setY(0).normalize();
+      d.body.velocity.set(v.x * 5, 7.5, v.z * 5);
+      d.body.angularVelocity.set(v.z * 9 + rnd(3), rnd(3), -v.x * 9 + rnd(3));
+    } else {
+      removeBody(d);
+      d.value = 1 + Math.floor(Math.random() * 6);
+      d.anim = { from: d.mesh.position.clone(), to: cil, q0: d.mesh.quaternion.clone(), q1: uprightQuat(d), t: 0, naStul: true };
+      d.mesh.position.copy(cil);                       // další kostka si vybere jiné místo
     }
   }
+}
+function settled() {
+  const ds = table(), bad = ds.filter(spatne);
+  if (bad.length) return srovnat(bad);
   ds.forEach((d) => (d.value = topValue(d).val));
   const vals = ds.map((d) => d.value);
   if (!canScore(vals)) {
@@ -533,10 +558,13 @@ renderer.setAnimationLoop(() => {
     world.step(1 / 240, dt, 16);
     G.rollT += dt;
     const ds = table();
-    const calm = ds.every((d) => d.body.sleepState === CANNON.Body.SLEEPING || (d.body.velocity.length() < 0.08 && d.body.angularVelocity.length() < 0.15));
+    const klid = G.rollT > 2 ? 0.3 : 0.08;            // opřená kostka se může jemně chvět, i to je klid
+    const skace = ds.some((d) => d.anim);
+    const calm = !skace && ds.every((d) => d.body.sleepState === CANNON.Body.SLEEPING || (d.body.velocity.length() < klid && d.body.angularVelocity.length() < klid * 2));
     G.settleT = calm ? G.settleT + dt : 0;
     // kostka, která vyletěla ze stolu, se vrátí
     ds.forEach((d) => {
+      if (!d.inWorld) return;
       const b = d.body, v = b.velocity, w = b.angularVelocity;
       // strop rychlosti: příliš rychlá kostka by mohla projít stěnou
       if (v.length() > 22) v.scale(22 / v.length(), v);
@@ -550,11 +578,11 @@ renderer.setAnimationLoop(() => {
       if (p.z > mz) { p.z = mz; if (v.z > 0) v.z *= -0.4; }
       if (p.y > 3.7) { p.y = 3.7; if (v.y > 0) v.y *= -0.4; }
       // úplná pojistka (nemělo by nastat)
-      if (p.y < -1) {
-        G.rescued = (G.rescued || 0) + 1; p.set(rnd(3), 2.5, rnd(1.5)); v.set(0, 0, 0); w.set(rnd(5), rnd(5), rnd(5));
+      if (!(p.y > -1)) {
+        G.rescued = (G.rescued || 0) + 1; p.set(rnd(3), 2.5, rnd(1.5)); b.quaternion.set(0, 0, 0, 1); v.set(0, 0, 0); w.set(rnd(5), rnd(5), rnd(5));
       }
     });
-    if (G.settleT > 0.25 || G.rollT > 8) settled();
+    if (!skace && (G.settleT > 0.25 || G.rollT > LIMIT)) settled();
   }
   for (const d of dice) {
     if (d.inWorld) { d.mesh.position.copy(d.body.position); d.mesh.quaternion.copy(d.body.quaternion); }
@@ -563,8 +591,15 @@ renderer.setAnimationLoop(() => {
       const e = 1 - (1 - a.t) ** 3;
       d.mesh.position.lerpVectors(a.from, a.to, e); d.mesh.position.y += Math.sin(e * Math.PI) * 1.2;
       d.mesh.quaternion.slerpQuaternions(a.q0, a.q1, e);
-      d.mesh.scale.setScalar(1 - 0.12 * e);
-      if (a.t >= 1) d.anim = null;
+      if (!a.naStul) d.mesh.scale.setScalar(1 - 0.12 * e);
+      if (a.t >= 1) {
+        d.anim = null;
+        if (a.naStul) {                                // doskočila na volné místo
+          const b = d.body;
+          b.position.copy(a.to); b.quaternion.copy(a.q1); b.velocity.setZero(); b.angularVelocity.setZero();
+          b.aabbNeedsUpdate = true; b.wakeUp(); addBody(d);
+        }
+      }
     } else if (!d.kept) d.mesh.scale.setScalar(1);
   }
   renderer.render(scene, camera);
