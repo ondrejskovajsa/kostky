@@ -509,13 +509,14 @@ addEventListener("keydown", (e) => {
 });
 
 // nastavení hry
-const saved = JSON.parse(localStorage.getItem("kostky-hraci") || "null") || ["Hráč 1", "Hráč 2"];
+const T = window.T || ((cs) => cs); // překlad (jazyk.js)
+const saved = JSON.parse(localStorage.getItem("kostky-hraci") || "null") || [T("Hráč 1", "Player 1"), T("Hráč 2", "Player 2")];
 function renderNames(list) {
   $("#names").innerHTML = list.map((n, i) => `<input type="text" maxlength="16" value="${esc(n)}" aria-label="Jméno hráče ${i + 1}">`).join("");
 }
-const names = () => [...$("#names").querySelectorAll("input")].map((x, i) => x.value.trim() || `Hráč ${i + 1}`);
+const names = () => [...$("#names").querySelectorAll("input")].map((x, i) => x.value.trim() || `${T("Hráč", "Player")} ${i + 1}`);
 renderNames(saved);
-$("#addP").addEventListener("click", () => { const l = names(); if (l.length < 6) { l.push(`Hráč ${l.length + 1}`); renderNames(l); } });
+$("#addP").addEventListener("click", () => { const l = names(); if (l.length < 6) { l.push(`${T("Hráč", "Player")} ${l.length + 1}`); renderNames(l); } });
 $("#remP").addEventListener("click", () => { const l = names(); if (l.length > 1) { l.pop(); renderNames(l); } });
 $("#start").addEventListener("click", () => {
   const l = names();
